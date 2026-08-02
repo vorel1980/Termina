@@ -16,7 +16,7 @@ def build():
     command = [
         sys.executable,
         "-m", "nuitka",
-        "--standalone",
+        "--onefile",
         "--windows-console-mode=hide",    # Hide the console
         "--include-data-dir=web=web",     # Include the web directory
         "--include-package=uvicorn",
@@ -43,9 +43,11 @@ def build():
     subprocess.run(command, check=True)
     
     # Rename main.exe to Termina.exe
-    exe_path = os.path.join("dist", "main.dist", "main.exe")
-    new_exe_path = os.path.join("dist", "main.dist", "Termina.exe")
+    exe_path = os.path.join("dist", "main.exe")
+    new_exe_path = os.path.join("dist", "Termina.exe")
     if os.path.exists(exe_path):
+        if os.path.exists(new_exe_path):
+            os.remove(new_exe_path)
         os.rename(exe_path, new_exe_path)
     
     print(f"Build complete! Executable is at {new_exe_path}")

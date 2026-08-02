@@ -18,6 +18,13 @@ const savedSessionList = document.getElementById('saved-session-list');
 const importBtn = document.getElementById('import-btn');
 const importFile = document.getElementById('import-file');
 
+// Search elements
+const searchBar = document.getElementById('search-bar');
+const searchInput = document.getElementById('search-input');
+const searchPrev = document.getElementById('search-prev');
+const searchNext = document.getElementById('search-next');
+const searchClose = document.getElementById('search-close');
+
 /**
  * Generates a short, random alphanumeric ID for session tracking.
  */
@@ -44,7 +51,7 @@ function renderSavedSessions(savedSessions) {
 
         let portStr = s.port && s.port !== '22' ? ` -p ${s.port}` : '';
         let userStr = s.user ? `${s.user}@` : '';
-        let cmd = `ssh ${userStr}${s.host}${portStr}`;
+        let cmd = `ssh -t ${userStr}${s.host}${portStr}`;
         let lockIcon = s.has_password ? ' 🔑' : '';
 
         div.innerHTML = `
@@ -168,12 +175,21 @@ function createSession(cmdString, name, password) {
 
     const fitAddon = new FitAddon.FitAddon();
     term.loadAddon(fitAddon);
+    const searchAddon = new SearchAddon.SearchAddon();
+    term.loadAddon(searchAddon);
     term.open(termWrapper);
 
     // Connect WebSocket to backend PTY
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}/ws/${sessionId}`;
     const socket = new WebSocket(wsUrl);
+
+    // Send resize to backend whenever xterm's cols/rows change
+    term.onResize((size) => {
+        if (socket.readyState === WebSocket.OPEN) {
+            socket.send(`RESIZE:${size.cols}:${size.rows}`);
+        }
+    });
 
     socket.onopen = () => {
         termWrapper.style.visibility = 'visible';
@@ -187,6 +203,7 @@ function createSession(cmdString, name, password) {
         };
         socket.send(JSON.stringify(config));
         termWrapper.style.visibility = '';
+        term.focus();
     };
 
     const attachAddon = new AttachAddon.AttachAddon(socket);
@@ -195,10 +212,7 @@ function createSession(cmdString, name, password) {
     // Handle window resize
     window.addEventListener('resize', () => {
         if (activeSessionId === sessionId) {
-            fitAddon.fit();
-            if (socket.readyState === WebSocket.OPEN) {
-                socket.send(`RESIZE:${term.cols}:${term.rows}`);
-            }
+            sessions[sessionId].fit.fit();
         }
     });
 
@@ -208,6 +222,7 @@ function createSession(cmdString, name, password) {
         wrapper: termWrapper,
         term: term,
         fit: fitAddon,
+        search: searchAddon,
         socket: socket
     };
 
@@ -370,23 +385,28 @@ document.addEventListener('click', (e) => {
     }
 });
 
-// Keyboard shortcuts: Ctrl+Shift+C = copy, Ctrl+Shift+V = paste
+// Keyboard shortcuts: Ctrl+Shift+C = copy, Ctrl+Shift+V = paste, Ctrl+Shift+F = search
 document.addEventListener('keydown', (e) => {
-    if (e.ctrlKey && e.shiftKey && activeSessionId) {
-        const session = sessions[activeSessionId];
-        if (e.key === 'C' || e.key === 'c') {
+    if (e.ctrlKey && e.shiftKey) {
+        if (e.key === 'F' || e.key === 'f') {
             e.preventDefault();
-            if (session && session.term.hasSelection()) {
-                navigator.clipboard.writeText(session.term.getSelection());
-            }
-        }
-        if (e.key === 'V' || e.key === 'v') {
-            e.preventDefault();
-            navigator.clipboard.readText().then(text => {
-                if (session && session.socket.readyState === WebSocket.OPEN) {
-                    session.socket.send(text);
+            showSearchBar();
+        } else if (activeSessionId) {
+            const session = sessions[activeSessionId];
+            if (e.key === 'C' || e.key === 'c') {
+                e.preventDefault();
+                if (session && session.term.hasSelection()) {
+                    navigator.clipboard.writeText(session.term.getSelection());
                 }
-            });
+            }
+            if (e.key === 'V' || e.key === 'v') {
+                e.preventDefault();
+                navigator.clipboard.readText().then(text => {
+                    if (session && session.socket.readyState === WebSocket.OPEN) {
+                        session.socket.send(text);
+                    }
+                });
+            }
         }
     }
 });
@@ -398,7 +418,7 @@ connectBtn.addEventListener('click', () => {
     const host = hostInput.value.trim();
     const password = passwordInput.value;
     if (host) {
-        createSession(`ssh ${host}`, host, password);
+        createSession(`ssh -t ${host}`, host, password);
 
         // Auto-save the manually connected session
         let h = host, u = "";
@@ -452,4 +472,73 @@ importFile.addEventListener('change', (e) => {
         });
 
     importFile.value = '';
+});
+
+// ─── Search & Zoom Features ──────────────────────────────────────────────────
+
+// Zoom terminal on Ctrl+MouseWheel
+terminalContainer.addEventListener('wheel', (e) => {
+    if (e.ctrlKey && activeSessionId) {
+        e.preventDefault();
+        e.stopPropagation();
+        
+        const session = sessions[activeSessionId];
+        let currentSize = session.term.options.fontSize;
+        if (e.deltaY < 0) {
+            currentSize += 1;
+        } else {
+            currentSize -= 1;
+        }
+        
+        if (currentSize < 6) currentSize = 6;
+        if (currentSize > 60) currentSize = 60;
+        
+        session.term.options.fontSize = currentSize;
+        
+        // Let the browser paint the new font size before fitting
+        requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+                session.fit.fit();
+            });
+        });
+    }
+}, { capture: true, passive: false });
+
+// Search UI logic
+function showSearchBar() {
+    searchBar.classList.remove('hidden');
+    searchInput.focus();
+    searchInput.select();
+}
+
+function hideSearchBar() {
+    searchBar.classList.add('hidden');
+    if (activeSessionId && sessions[activeSessionId]) {
+        sessions[activeSessionId].term.focus();
+    }
+}
+
+function doSearch(next = true) {
+    if (!activeSessionId || !sessions[activeSessionId]) return;
+    const searchAddon = sessions[activeSessionId].search;
+    const val = searchInput.value;
+    if (!val) return;
+    
+    if (next) {
+        searchAddon.findNext(val);
+    } else {
+        searchAddon.findPrevious(val);
+    }
+}
+
+searchClose.addEventListener('click', hideSearchBar);
+searchNext.addEventListener('click', () => doSearch(true));
+searchPrev.addEventListener('click', () => doSearch(false));
+
+searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+        doSearch(!e.shiftKey);
+    } else if (e.key === 'Escape') {
+        hideSearchBar();
+    }
 });

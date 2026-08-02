@@ -45,6 +45,12 @@
             </div>
         </div>
         <div id="main">
+            <div id="search-bar" class="search-bar hidden">
+                <input type="text" id="search-input" placeholder="Search..." />
+                <button id="search-prev" title="Previous">&uarr;</button>
+                <button id="search-next" title="Next">&darr;</button>
+                <button id="search-close" title="Close">&times;</button>
+            </div>
             <div id="terminal-container">
                 <div class="empty-state">
                     <h3>No Active Session</h3>
@@ -58,6 +64,7 @@
     <script src="https://unpkg.com/xterm@5.3.0/lib/xterm.js"></script>
     <script src="https://unpkg.com/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js"></script>
     <script src="https://unpkg.com/xterm-addon-attach@0.9.0/lib/xterm-addon-attach.js"></script>
+    <script src="https://unpkg.com/xterm-addon-search@0.13.0/lib/xterm-addon-search.js"></script>
     
     <script src="/static/app.js"></script>
 </body>

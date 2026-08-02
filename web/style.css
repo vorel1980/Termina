@@ -280,3 +280,38 @@ input[type="password"]:focus {
     background: #3d3d3d;
     margin: 4px 0;
 }
+
+/* Search Bar */
+.search-bar {
+    position: absolute;
+    top: 10px;
+    right: 30px;
+    z-index: 100;
+    background: #252525;
+    padding: 6px;
+    border-radius: 6px;
+    border: 1px solid #3d3d3d;
+    display: flex;
+    gap: 6px;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+}
+
+.search-bar.hidden {
+    display: none;
+}
+
+.search-bar input[type="text"] {
+    margin-bottom: 0;
+    width: 200px;
+    padding: 6px 10px;
+}
+
+.search-bar button {
+    width: auto;
+    padding: 6px 10px;
+    background-color: #333;
+}
+
+.search-bar button:hover {
+    background-color: #444;
+}

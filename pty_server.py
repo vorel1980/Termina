@@ -10,6 +10,8 @@ never in sessions.json or anywhere on disk in readable form.
 """
 import asyncio
 import keyring
+import keyring.backends.Windows
+keyring.set_keyring(keyring.backends.Windows.WinVaultKeyring())
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
@@ -51,12 +53,20 @@ def _save_sessions(sessions):
 async def get_sessions():
     """Returns all saved SSH sessions with a flag indicating if a password exists."""
     sessions = _load_sessions()
+    needs_save = False
     result = []
     for s in sessions:
         entry = {**s}
-        # Check Windows Credential Manager for a stored password
-        entry["has_password"] = keyring.get_password(KEYRING_SERVICE, s["name"]) is not None
+        if "has_password" not in s:
+            # Check Windows Credential Manager for a stored password and cache it
+            s["has_password"] = keyring.get_password(KEYRING_SERVICE, s["name"]) is not None
+            needs_save = True
+        entry["has_password"] = s["has_password"]
         result.append(entry)
+        
+    if needs_save:
+        _save_sessions(sessions)
+        
     return JSONResponse(result)
 
 
@@ -78,10 +88,11 @@ async def delete_session_endpoint(name: str):
         keyring.delete_password(KEYRING_SERVICE, name)
     except keyring.errors.PasswordDeleteError:
         pass  # No password was stored — that's fine
+        
     result = []
     for s in sessions:
         entry = {**s}
-        entry["has_password"] = keyring.get_password(KEYRING_SERVICE, s["name"]) is not None
+        entry["has_password"] = s.get("has_password", False)
         result.append(entry)
     return JSONResponse(result)
 
@@ -106,18 +117,21 @@ async def save_session_endpoint(data: dict):
             break
 
     if not found:
-        sessions.append({"name": name, "host": host, "port": port, "user": user})
-
-    _save_sessions(sessions)
+        sessions.append({"name": name, "host": host, "port": port, "user": user, "has_password": bool(password)})
 
     # Store password in Windows Credential Manager (encrypted by DPAPI)
     if password:
         keyring.set_password(KEYRING_SERVICE, name, password)
+        for s in sessions:
+            if s["name"] == name:
+                s["has_password"] = True
+
+    _save_sessions(sessions)
 
     result = []
     for s in sessions:
         entry = {**s}
-        entry["has_password"] = keyring.get_password(KEYRING_SERVICE, s["name"]) is not None
+        entry["has_password"] = s.get("has_password", False)
         result.append(entry)
     return JSONResponse(result)
 
@@ -158,7 +172,8 @@ async def import_moba_endpoint(file: UploadFile = File(...)):
                             "name": key,
                             "host": host,
                             "port": port,
-                            "user": user
+                            "user": user,
+                            "has_password": False
                         })
 
     # Merge with existing sessions, avoiding duplicates by name
@@ -251,24 +266,34 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
 
         # Use low-level PTY directly to avoid PtyProcess quoting issues
         from winpty._winpty import PTY as _PTY
-        # Use ConPTY backend (2) — much faster and native.
-        # This requires the host process to have a console, which we now allocate in main.py.
+        # Use ConPTY backend (2) — much faster, native, and avoids keyboard mapping issues.
         backend = int(os.environ.get("PYWINPTY_BACKEND", 2))
-        _log(f"Spawning PTY: exe={exe}, cmdline={cmdline!r}, backend={backend}, ({rows}x{cols}), cwd={home_dir}")
+
+        # Windows ssh.exe has severe bugs ignoring ConPTY resize and mouse events 
+        # if spawned directly or via 'cmd.exe /c'. 
+        # The ultimate workaround is to spawn a pure interactive cmd.exe and "type" the command.
+        exe = shutil.which("cmd.exe") or "cmd.exe"
+            
+        _log(f"Spawning PTY: exe={exe}, backend={backend}, ({rows}x{cols}), cwd={home_dir}")
 
         raw_pty = _PTY(cols, rows, backend=backend)
 
         # Build environment string (null-separated key=value pairs)
         env_str = "\0".join(f"{k}={v}" for k, v in spawn_env.items()) + "\0"
 
-        if cmdline.strip():
-            raw_pty.spawn(exe, cwd=home_dir, env=env_str, cmdline=cmdline)
-        else:
-            raw_pty.spawn(exe, cwd=home_dir, env=env_str)
+        raw_pty.spawn(exe, cwd=home_dir, env=env_str)
 
         proc = PtyProcess(raw_pty)
-        proc.argv = cmd_parts
+        proc.argv = ["cmd.exe"]
         proc._winsize = (rows, cols)
+        
+        # Inject the command into the interactive shell buffer
+        if cmd and cmd != "cmd.exe":
+            if cmd.startswith("ssh"):
+                # Append exit so the terminal tab closes when the SSH session ends
+                proc.write(f"{cmd} && exit\r")
+            else:
+                proc.write(f"{cmd}\r")
         _log(f"PTY spawned OK, pid={proc.pid}")
     except Exception as e:
         _log(f"PTY spawn FAILED: {e}")

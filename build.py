@@ -1,39 +1,54 @@
 """
-Build script for Termina — creates a single-file .exe using PyInstaller.
+Build script for Termina — creates a distributable exe using PyInstaller.
 
 Usage:
     python build.py
 
 Output:
-    dist/Termina.exe
+    dist/Termina/Termina.exe
 """
-import PyInstaller.__main__
 import os
+import subprocess
+import sys
 
-# Paths
-here = os.path.dirname(os.path.abspath(__file__))
-icon = os.path.join(here, "web", "favicon.ico")
-web_dir = os.path.join(here, "web")
+def build():
+    print("Running Nuitka build with explicit excludes...")
+    command = [
+        sys.executable,
+        "-m", "nuitka",
+        "--standalone",
+        "--windows-console-mode=hide",    # Hide the console
+        "--include-data-dir=web=web",     # Include the web directory
+        "--include-package=uvicorn",
+        "--include-package=keyring.backends.Windows",
+        "--include-package=winpty",
+        "--include-package=clr",          # Pywebview requires pythonnet/clr to be explicitly included
+        "--disable-plugin=pywebview",     # Disable the broken pywebview plugin
+        "--include-package=webview",      # Include all of pywebview manually
+        # Explicitly tell Nuitka NOT to follow imports into huge GUI frameworks
+        # to prevent the compilation from taking 20 minutes
+        "--nofollow-import-to=PyQt5",
+        "--nofollow-import-to=PyQt6",
+        "--nofollow-import-to=PySide2",
+        "--nofollow-import-to=PySide6",
+        "--nofollow-import-to=cefpython3",
+        "--nofollow-import-to=gi",        # GTK
+        "--nofollow-import-to=wx",        # wxPython
+        "--output-dir=dist",              # Output to the dist folder
+        "--windows-icon-from-ico=web/favicon.ico",
+        "main.py"
+    ]
+    
+    print(f"Executing: {' '.join(command)}")
+    subprocess.run(command, check=True)
+    
+    # Rename main.exe to Termina.exe
+    exe_path = os.path.join("dist", "main.dist", "main.exe")
+    new_exe_path = os.path.join("dist", "main.dist", "Termina.exe")
+    if os.path.exists(exe_path):
+        os.rename(exe_path, new_exe_path)
+    
+    print(f"Build complete! Executable is at {new_exe_path}")
 
-PyInstaller.__main__.run([
-    "main.py",
-    "--name=Termina",
-    "--onefile",
-    "--windowed",                       # No console window
-    f"--icon={icon}",                   # .exe icon
-    f"--add-data=web{os.pathsep}web",   # Bundle the entire web/ folder
-    "--hidden-import=keyring.backends.Windows",
-    "--hidden-import=uvicorn.logging",
-    "--hidden-import=uvicorn.loops",
-    "--hidden-import=uvicorn.loops.auto",
-    "--hidden-import=uvicorn.protocols",
-    "--hidden-import=uvicorn.protocols.http",
-    "--hidden-import=uvicorn.protocols.http.auto",
-    "--hidden-import=uvicorn.protocols.websockets",
-    "--hidden-import=uvicorn.protocols.websockets.auto",
-    "--hidden-import=uvicorn.lifespan",
-    "--hidden-import=uvicorn.lifespan.on",
-    "--hidden-import=uvicorn.lifespan.off",
-    "--noconfirm",
-    "--clean",
-])
+if __name__ == "__main__":
+    build()

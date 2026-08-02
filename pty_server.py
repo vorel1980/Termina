@@ -194,6 +194,15 @@ async def read_index():
 # Global dictionary to track active pseudo-terminal sessions
 active_ptys = {}
 
+# Debug flag — mirrors main.py
+import sys as _sys
+_DEBUG = os.environ.get("TERMINA_DEBUG") == "1" or "--debug" in _sys.argv
+
+def _log(msg):
+    """Print debug message to console if debug mode is enabled."""
+    if _DEBUG:
+        print(f"[PTY] {msg}", flush=True)
+
 
 @app.websocket("/ws/{session_id}")
 async def websocket_endpoint(websocket: WebSocket, session_id: str):
@@ -202,20 +211,67 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
     Spawns a process (ssh.exe, cmd.exe, etc.) and streams I/O bidirectionally.
     """
     await websocket.accept()
+    _log(f"WebSocket accepted: session={session_id}")
 
     # Wait for the initial connection configuration from the frontend
     config_raw = await websocket.receive_text()
     config = json.loads(config_raw)
+    _log(f"Config received: cmd={config.get('cmd')}, cols={config.get('cols')}, rows={config.get('rows')}, has_password={bool(config.get('password'))}")
 
     cmd = config.get("cmd", "cmd.exe")
     cols = config.get("cols", 80)
     rows = config.get("rows", 24)
     password = config.get("password", "")  # Optional password for auto-type
 
+    # When running from a frozen PyInstaller exe, CWD is the _MEIPASS temp dir.
+    # SSH needs a sane working directory and HOME to find ~/.ssh/known_hosts.
+    home_dir = os.path.expanduser("~")
+    spawn_env = os.environ.copy()
+    spawn_env["HOME"] = home_dir
+    spawn_env["USERPROFILE"] = home_dir
+
     # Spawn the native Pseudo-Terminal using winpty
     try:
-        proc = PtyProcess.spawn(cmd, dimensions=(rows, cols))
+        import shutil, ctypes
+        # Split into executable + args
+        cmd_parts = cmd.split()
+        exe = shutil.which(cmd_parts[0])
+        if not exe:
+            exe = cmd_parts[0]
+        cmdline = " " + " ".join(cmd_parts[1:]) if len(cmd_parts) > 1 else ""
+
+        # Prevent PyInstaller's console Ctrl handler from killing child processes
+        # SetConsoleCtrlHandler(NULL, TRUE) causes the process to ignore Ctrl+C
+        # which prevents STATUS_CONTROL_C_EXIT (0xC000013A) in child processes
+        try:
+            ctypes.windll.kernel32.SetConsoleCtrlHandler(None, True)
+            _log("Disabled console Ctrl handler")
+        except Exception as e:
+            _log(f"Could not disable Ctrl handler: {e}")
+
+        # Use low-level PTY directly to avoid PtyProcess quoting issues
+        from winpty._winpty import PTY as _PTY
+        # Use ConPTY backend (2) — much faster and native.
+        # This requires the host process to have a console, which we now allocate in main.py.
+        backend = int(os.environ.get("PYWINPTY_BACKEND", 2))
+        _log(f"Spawning PTY: exe={exe}, cmdline={cmdline!r}, backend={backend}, ({rows}x{cols}), cwd={home_dir}")
+
+        raw_pty = _PTY(cols, rows, backend=backend)
+
+        # Build environment string (null-separated key=value pairs)
+        env_str = "\0".join(f"{k}={v}" for k, v in spawn_env.items()) + "\0"
+
+        if cmdline.strip():
+            raw_pty.spawn(exe, cwd=home_dir, env=env_str, cmdline=cmdline)
+        else:
+            raw_pty.spawn(exe, cwd=home_dir, env=env_str)
+
+        proc = PtyProcess(raw_pty)
+        proc.argv = cmd_parts
+        proc._winsize = (rows, cols)
+        _log(f"PTY spawned OK, pid={proc.pid}")
     except Exception as e:
+        _log(f"PTY spawn FAILED: {e}")
         await websocket.send_text(f"Failed to start: {e}\r\n")
         await websocket.close()
         return
@@ -227,11 +283,13 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
         nonlocal password
         loop = asyncio.get_running_loop()
         output_buffer = ""  # Small buffer to detect password prompts
+        _log("read_from_pty started")
         while True:
             try:
                 # PTY read is blocking, so run in an executor to avoid blocking the event loop
                 data = await loop.run_in_executor(None, proc.read, 4096)
                 if not data:
+                    _log("read_from_pty: got empty data, breaking")
                     break
                 await websocket.send_text(data)
 
@@ -241,21 +299,33 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                     # Keep buffer small — only care about recent output
                     output_buffer = output_buffer[-200:]
                     if "password:" in output_buffer or "password for" in output_buffer:
-                        proc.write(password + "\n")
+                        _log("Password prompt detected! Auto-typing...")
+                        # Small delay to let the prompt fully render
+                        await asyncio.sleep(0.3)
+                        proc.write(password + "\r")
                         password = ""  # Clear from memory after use
                         output_buffer = ""
+                        _log("Password sent and cleared")
 
             except EOFError:
+                # Log the exit code to understand why the process died
+                try:
+                    exit_code = proc.wait()
+                    _log(f"read_from_pty: EOFError, exit_code={exit_code}")
+                except Exception:
+                    _log("read_from_pty: EOFError (could not get exit code)")
                 try:
                     await websocket.send_text("\r\n\r\n[Process Exited]\r\n")
                 except Exception:
                     pass
                 break
-            except Exception:
+            except Exception as e:
+                _log(f"read_from_pty: exception: {e}")
                 break
 
     async def write_to_pty():
         """Reads input from the WebSocket (keystrokes) and writes it to the PTY."""
+        _log("write_to_pty started")
         try:
             while True:
                 data = await websocket.receive_text()
@@ -270,8 +340,8 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                     proc.write(data)
         except WebSocketDisconnect:
             pass
-        except Exception:
-            pass
+        except Exception as e:
+            _log(f"write_to_pty: exception: {e}")
 
     # Run read and write concurrently; stop when either finishes
     task1 = asyncio.create_task(read_from_pty())
@@ -289,3 +359,5 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
     if proc.isalive():
         proc.terminate()
     active_ptys.pop(session_id, None)
+    _log(f"Session {session_id} cleaned up")
+

@@ -27,6 +27,16 @@ It leverages the native Windows OpenSSH client and ConPTY (Console Pseudo-Termin
    python main.py
    ```
 
+## Building Executable
+
+To build a standalone executable for Windows, this project uses **Nuitka**. Do not use PyInstaller, as its bootloader causes Ctrl+C conflict crashes with the native Windows ConPTY backend.
+
+Run the build script:
+```bash
+python build.py
+```
+The compiled executable will be located at `dist\main.dist\Termina.exe`.
+
 ## Architecture
 - **Backend:** Python + FastAPI (Hosts the WebSockets and static files).
 - **PTY Management:** `pywinpty` handles spawning `ssh.exe` and translating terminal dimensions and I/O.

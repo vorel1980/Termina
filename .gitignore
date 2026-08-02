@@ -8,6 +8,11 @@ venv/
 # User data (sessions are stored in %APPDATA%/Termina, not here)
 sessions.json
 
+# PyInstaller build artifacts
+build/
+dist/
+*.spec
+
 # IDE
 .idea/
 .vscode/

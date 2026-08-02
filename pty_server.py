@@ -174,14 +174,19 @@ async def import_moba_endpoint(file: UploadFile = File(...)):
 
 # ─── Static Files & Index ────────────────────────────────────────────────────
 
+# When running from a PyInstaller bundle, files are extracted to a temp dir (_MEIPASS)
+import sys
+BASE_DIR = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+WEB_DIR = os.path.join(BASE_DIR, "web")
+
 # Mount AFTER the API routes so /api/* doesn't get caught by the static handler
-app.mount("/static", StaticFiles(directory="web"), name="static")
+app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
 
 @app.get("/")
 async def read_index():
     """Serves the main frontend application entrypoint."""
-    return FileResponse("web/index.html")
+    return FileResponse(os.path.join(WEB_DIR, "index.html"))
 
 
 # ─── WebSocket PTY Bridge ────────────────────────────────────────────────────

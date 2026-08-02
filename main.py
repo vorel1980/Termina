@@ -42,7 +42,9 @@ if __name__ == '__main__':
     time.sleep(0.5)
 
     # 3. Launch the native window — NO js_api to avoid blocking the GUI thread
-    ICON_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "favicon.ico")
+    import sys
+    base_dir = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+    ICON_PATH = os.path.join(base_dir, "web", "favicon.ico")
 
     window = webview.create_window(
         'Termina - Lightweight SSH',

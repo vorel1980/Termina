@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+venv/
+.venv/
+
+# User data (sessions are stored in %APPDATA%/Termina, not here)
+sessions.json
+
+# IDE
+.idea/
+.vscode/
+*.swp
